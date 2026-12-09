@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -13,10 +13,13 @@ LOCAL_ENV_FILE = Path(__file__).resolve().parents[1] / ".env.local"
 class Settings:
     origin: str
     database_path: Path
-    oem_key: str = ""
-    anthropic_key: str = ""
-    chat_model: str = "claude-sonnet-4-5-20250929"
+    oem_key: str = field(default="", repr=False)
+    anthropic_key: str = field(default="", repr=False)
+    chat_model: str = "claude-sonnet-5-5"
     bom_model: str = "claude-haiku-4-5-20251001"
+    oem_requests_per_minute: int = 240
+    anthropic_requests_per_minute: int = 40
+    supabase_database_url: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls):
@@ -29,13 +32,22 @@ class Settings:
             key = value(name).strip()
             return "" if key == f"replace_with_{name.lower()}" else key
 
+        def positive_int(name: str, default: int) -> int:
+            number = int(value(name, str(default)))
+            if number < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+            return number
+
         return cls(
             origin=value("APP_ORIGIN", "http://localhost:3000").rstrip("/"),
             database_path=Path(value("OMNIPROCURE_DB_PATH", ".omniprocure/workspaces.sqlite3")).expanduser(),
             oem_key=api_key("OEM_SECRETS_API_KEY"),
             anthropic_key=api_key("ANTHROPIC_API_KEY"),
-            chat_model=value("ANTHROPIC_CHAT_MODEL", "claude-sonnet-4-5-20250929"),
+            chat_model=value("ANTHROPIC_CHAT_MODEL", "claude-sonnet-5-5"),
             bom_model=value("ANTHROPIC_BOM_MODEL", "claude-haiku-4-5-20251001"),
+            oem_requests_per_minute=positive_int("OEM_SECRETS_REQUESTS_PER_MINUTE", 240),
+            anthropic_requests_per_minute=positive_int("ANTHROPIC_REQUESTS_PER_MINUTE", 40),
+            supabase_database_url=api_key("SUPABASE_DATABASE_URL"),
         )
 
 

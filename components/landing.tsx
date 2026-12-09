@@ -27,6 +27,7 @@ const preview = [
 const tones = {
   'In Stock': 'success',
   'Low Stock': 'warning',
+  'Below Minimum Order': 'warning',
   'Out of Stock': 'danger',
   'Price on Request': 'warning',
   'Lookup Failed': 'danger',
@@ -235,7 +236,7 @@ export function LandingPage() {
               </div>
               {summary && (
                 <div className="results-footer">
-                  <p>{summary.sourced > 0 ? <>Estimated total <strong className="mono">{usd.format(summary.estimatedCost)}</strong></> : 'No priced offers in this result.'}</p>
+                  <p>{summary.sourced > 0 ? <>Estimated total for sourced lines <strong className="mono">{usd.format(summary.estimatedCost)}</strong></> : 'No priced offers cover the requested quantities.'}</p>
                   <button type="button" className="button button-primary" onClick={saveAndChat}>Save to My Parts <ArrowRight size={17} /></button>
                 </div>
               )}

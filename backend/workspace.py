@@ -5,14 +5,18 @@ import logging
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
+from psycopg import Error as PostgresError
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
-from .config import settings
+from .config import Settings, settings
 
 WORKSPACE_COOKIE = "op-workspace"
 TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -26,26 +30,68 @@ def initialize_database(path: Path):
         connection.executescript(Path(__file__).with_name("workspace.sql").read_text())
 
 
+def configure_postgres(connection):
+    connection.execute("set search_path to omniprocure_workspace, pg_catalog")
+    connection.commit()
+
+
+def initialize_postgres(pool: ConnectionPool):
+    pool.wait(timeout=10)
+    with pool.connection() as connection:
+        connection.execute("select pg_advisory_xact_lock(hashtext('omniprocure_workspace'))")
+        connection.execute(Path(__file__).with_name("workspace_postgres.sql").read_text())
+
+
+@asynccontextmanager
+async def workspace_database(config: Settings):
+    if not config.supabase_database_url:
+        await asyncio.to_thread(initialize_database, config.database_path)
+        yield None
+        return
+
+    try:
+        options = conninfo_to_dict(config.supabase_database_url)
+        options.setdefault("sslmode", "require")
+        options.update(connect_timeout=5, row_factory=dict_row)
+        pool = ConnectionPool(kwargs=options, configure=configure_postgres, open=False,
+                              min_size=1, max_size=4, timeout=10, name="workspaces")
+    except (PostgresError, ValueError):
+        raise RuntimeError("SUPABASE_DATABASE_URL must be a valid Postgres connection string.") from None
+    try:
+        try:
+            pool.open()
+            await asyncio.to_thread(initialize_postgres, pool)
+        except PostgresError:
+            raise RuntimeError("Could not open Supabase workspace storage. Check the database connection and schema permissions.") from None
+        yield pool
+    finally:
+        await asyncio.to_thread(pool.close)
+
+
 def timestamp():
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 class Workspace:
-    def __init__(self, path: Path, token: str):
+    def __init__(self, path: Path, token: str, pool: ConnectionPool | None = None):
         self.path = path
         self.id = hashlib.sha256(token.encode()).hexdigest()
+        self.pool = pool
 
     def _run(self, operation):
+        if self.pool is not None:
+            with self.pool.connection() as connection:
+                return operation(lambda query, params: connection.execute(query.replace("?", "%s"), params))
         with closing(sqlite3.connect(self.path, timeout=10)) as connection, connection:
             connection.row_factory = sqlite3.Row
-            return operation(connection)
+            return operation(connection.execute)
 
     async def _query(self, operation):
         try:
             return await asyncio.to_thread(self._run, operation)
-        except sqlite3.Error as exc:
-            logger.exception("Unable to complete workspace storage operation")
-            raise HTTPException(503, "The workspace database could not complete the request.") from exc
+        except (sqlite3.Error, PostgresError) as exc:
+            logger.warning("Unable to complete workspace storage operation (%s)", type(exc).__name__)
+            raise HTTPException(503, "The workspace database could not complete the request.") from None
 
     def _where(self, filters, *, since=None, mpn_contains=None):
         conditions = ["workspace_id = ?"]
@@ -57,8 +103,9 @@ class Workspace:
             conditions.append("created_at >= ?")
             values.append(since)
         if mpn_contains:
-            conditions.append("instr(lower(mpn), lower(?)) > 0")
-            values.append(mpn_contains)
+            conditions.append("lower(mpn) like lower(?) escape '!'")
+            term = mpn_contains.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            values.append(f"%{term}%")
         return " and ".join(conditions), values
 
     async def rows(self, table, *, select="*", oldest_first=False, limit=1000, offset=0,
@@ -66,8 +113,8 @@ class Workspace:
         where, values = self._where(filters, mpn_contains=mpn_contains)
         direction = "asc" if oldest_first else "desc"
 
-        def select_rows(connection):
-            rows = connection.execute(
+        def select_rows(execute):
+            rows = execute(
                 f"select {select} from {table} where {where} "
                 f"order by created_at {direction}, id {direction} limit ? offset ?",
                 (*values, limit, offset),
@@ -83,15 +130,15 @@ class Workspace:
 
     async def count(self, table, *, since=None, mpn_contains=None, **filters):
         where, values = self._where(filters, since=since, mpn_contains=mpn_contains)
-        return await self._query(lambda connection: connection.execute(
-            f"select count(*) from {table} where {where}", values,
-        ).fetchone()[0])
+        return await self._query(lambda execute: execute(
+            f"select count(*) as total from {table} where {where}", values,
+        ).fetchone()["total"])
 
-    def _insert(self, connection, table, data, conflict=""):
+    def _insert(self, execute, table, data, conflict=""):
         record = {**data, "workspace_id": self.id, "created_at": timestamp()}
         columns = ", ".join(record)
         placeholders = ", ".join("?" for _ in record)
-        return connection.execute(
+        return execute(
             f"insert into {table} ({columns}) values ({placeholders}) {conflict}", tuple(record.values()),
         )
 
@@ -99,25 +146,25 @@ class Workspace:
         records = data if isinstance(data, list) else [data]
         conflict = "on conflict (workspace_id, mpn) do nothing" if skip_duplicate_part else ""
 
-        def insert_records(connection):
+        def insert_records(execute):
             for record in records:
-                self._insert(connection, table, record, conflict)
+                self._insert(execute, table, record, conflict)
 
         await self._query(insert_records)
 
     async def update_alert(self, is_read: bool, **filters):
         where, values = self._where(filters)
-        await self._query(lambda connection: connection.execute(
+        await self._query(lambda execute: execute(
             f"update alerts set is_read = ? where {where}", (is_read, *values),
         ))
 
     async def delete(self, table, **filters):
         where, values = self._where(filters)
-        await self._query(lambda connection: connection.execute(f"delete from {table} where {where}", values))
+        await self._query(lambda execute: execute(f"delete from {table} where {where}", values))
 
     async def save_bom(self, upload_key, filename, items, *, session_id=None, reply=None):
-        def save(connection):
-            archive = self._insert(connection, "bom_uploads", {
+        def save(execute):
+            archive = self._insert(execute, "bom_uploads", {
                 "upload_key": upload_key, "filename": filename,
                 "line_items": json.dumps(items), "item_count": len(items),
             }, "on conflict (workspace_id, upload_key) do nothing")
@@ -125,7 +172,7 @@ class Workspace:
                 return
 
             for item in items:
-                self._insert(connection, "tracked_parts", {
+                self._insert(execute, "tracked_parts", {
                     "mpn": item["mpn"], "part_name": item["part_name"] or item["mpn"], "quantity": item["qty"],
                 }, """
                     on conflict (workspace_id, mpn) do update set
@@ -134,16 +181,16 @@ class Workspace:
                     quantity = excluded.quantity
                 """)
                 if item["status"] not in ("failed", "unchecked"):
-                    self._insert(connection, "api_call_log", {"mpn": item["mpn"], "source": "bom"})
+                    self._insert(execute, "api_call_log", {"mpn": item["mpn"], "source": "bom"})
 
-            self._insert(connection, "audit_trail", {
+            self._insert(execute, "audit_trail", {
                 "action": "bom_upload", "details": json.dumps({"filename": filename, "itemCount": len(items)}),
             })
             if session_id:
-                self._insert(connection, "chat_sessions", {
+                self._insert(execute, "chat_sessions", {
                     "session_id": session_id, "role": "user", "content": f"Uploaded {filename}",
                 })
-                self._insert(connection, "chat_sessions", {
+                self._insert(execute, "chat_sessions", {
                     "session_id": session_id, "role": "assistant", "content": reply,
                 })
 
@@ -155,7 +202,7 @@ async def get_workspace(request: Request) -> Workspace:
     if not token or not TOKEN_FORMAT.fullmatch(token):
         token = secrets.token_urlsafe(32)
         request.state.new_workspace_token = token
-    return Workspace(settings(request).database_path, token)
+    return Workspace(settings(request).database_path, token, request.app.state.workspace_pool)
 
 
 WorkspaceDB = Annotated[Workspace, Depends(get_workspace)]

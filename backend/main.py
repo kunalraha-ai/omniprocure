@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import math
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -11,21 +12,30 @@ from pydantic import BaseModel
 
 from .chat import router as chat_router
 from .config import Settings, settings
+from .limits import ProviderLimit, RequestBodyLimit
 from .sourcing import BomInput, BomResult, PartInput, bom_events, save_bom
-from .workspace import WORKSPACE_COOKIE, WorkspaceDB, get_workspace, initialize_database
+from .workspace import WORKSPACE_COOKIE, WorkspaceDB, get_workspace, workspace_database
 
 
 def create_app(config: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None):
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.settings = config or Settings.from_env()
-        await asyncio.to_thread(initialize_database, app.state.settings.database_path)
         app.state.supplier_slots = asyncio.Semaphore(8)
-        async with httpx.AsyncClient(timeout=12, transport=transport) as http:
+        app.state.claude_slots = asyncio.Semaphore(4)
+        app.state.supplier_limit = ProviderLimit(app.state.settings.oem_requests_per_minute, "supplier lookup")
+        app.state.claude_limit = ProviderLimit(app.state.settings.anthropic_requests_per_minute, "Claude")
+        # The supplier authenticates in the query string, which HTTPX logs at INFO.
+        for logger_name in ("httpx", "httpcore"):
+            logging.getLogger(logger_name).setLevel(logging.WARNING)
+        async with (workspace_database(app.state.settings) as pool,
+                    httpx.AsyncClient(timeout=12, transport=transport) as http):
+            app.state.workspace_pool = pool
             app.state.http = http
             yield
 
     app = FastAPI(title="OmniProcure API", lifespan=lifespan)
+    app.add_middleware(RequestBodyLimit)
     app.include_router(chat_router)
 
     @app.middleware("http")

@@ -63,15 +63,13 @@ export function ChatPage() {
   const busy = useRef(false)
   const resumed = useRef(false)
 
-  const loadHistory = useCallback(async () => {
-    try {
-      const result = await api<{ sessions: Session[] }>('/api/chat')
+  const loadHistory = useCallback(() => api<{ sessions: Session[] }>('/api/chat').then(
+    (result) => {
       setSessions(result.sessions)
       setHistoryError('')
-    } catch {
-      setHistoryError('Unable to load history.')
-    }
-  }, [])
+    },
+    () => setHistoryError('Unable to load history.'),
+  ), [])
 
   useEffect(() => { void loadHistory() }, [loadHistory])
   useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }) }, [messages, phase])
@@ -177,17 +175,20 @@ export function ChatPage() {
 
   useEffect(() => {
     if (resumed.current) return
-    resumed.current = true
-    try {
-      const pending = sessionStorage.getItem(BOM_DRAFT_KEY)
-      if (!pending) return
-      const uploadDraft: BomDraft = JSON.parse(pending)
-      const session = uploadDraft.sessionId ?? `session-${crypto.randomUUID()}`
-      sessionStorage.setItem(BOM_DRAFT_KEY, JSON.stringify({ ...uploadDraft, sessionId: session }))
-      void upload({ draft: uploadDraft, session })
-    } catch {
-      setError('Unable to reopen the BOM draft. Attach the file to try again.')
-    }
+    const resume = window.setTimeout(() => {
+      resumed.current = true
+      try {
+        const pending = sessionStorage.getItem(BOM_DRAFT_KEY)
+        if (!pending) return
+        const uploadDraft: BomDraft = JSON.parse(pending)
+        const session = uploadDraft.sessionId ?? `session-${crypto.randomUUID()}`
+        sessionStorage.setItem(BOM_DRAFT_KEY, JSON.stringify({ ...uploadDraft, sessionId: session }))
+        void upload({ draft: uploadDraft, session })
+      } catch {
+        setError('Unable to reopen the BOM draft. Attach the file to try again.')
+      }
+    }, 0)
+    return () => window.clearTimeout(resume)
   }, [upload])
 
   async function handleFile(file?: File) {

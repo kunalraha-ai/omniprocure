@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -17,8 +18,7 @@ from .workspace import Workspace
 
 MAX_BOM_BYTES = 128 * 1024
 MAX_BOM_PARTS = 100
-RATES = {"USD": "1", "EUR": "1.09", "GBP": "1.27", "CAD": "0.74",
-         "AUD": "0.65", "JPY": "0.0067", "CNY": "0.14"}
+logger = logging.getLogger(__name__)
 MPN_PATTERN = re.compile(r"[A-Z0-9][A-Z0-9./_#+() -]{0,127}", re.IGNORECASE)
 
 
@@ -86,61 +86,112 @@ def parse_structured(raw: str) -> list[PartInput] | None:
     return None
 
 
-def price_usd(row: dict) -> float | None:
-    for currency, rate in RATES.items():
-        entries = (row.get("prices") or {}).get(currency) or []
-        if entries:
-            try:
-                price = Decimal(str(entries[0]["unit_price"])) * Decimal(rate)
-                if price.is_finite() and 0 < price <= 1_000_000_000:
-                    return float(round(price, 6))
-            except (InvalidOperation, KeyError, TypeError):
-                continue
-    return None
+def nonnegative_int(value, default=0):
+    try:
+        return max(0, int(str(value).replace(",", "")))
+    except (ValueError, TypeError):
+        return default
 
 
-def supplier_rank(supplier: dict):
-    return (supplier["price"] is None, supplier["stock"] <= 0,
-            supplier["price"] or 0, -supplier["stock"])
+def price_usd(row: dict, quantity: int) -> float | None:
+    prices = row.get("prices")
+    if not isinstance(prices, dict):
+        return None
+    tiers = prices.get("USD")
+    if not isinstance(tiers, list):
+        return None
+    best = None
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            continue
+        threshold = nonnegative_int(tier.get("unit_break"), default=1)
+        if threshold > quantity:
+            continue
+        try:
+            price = Decimal(str(tier["unit_price"]))
+        except (InvalidOperation, KeyError):
+            continue
+        if price.is_finite() and 0 < price <= 1_000_000_000:
+            candidate = (threshold, -price)
+            if best is None or candidate > best:
+                best = candidate
+    return float(-best[1]) if best else None
 
 
-async def suppliers(request: Request, mpn: str) -> list[dict]:
+def supplier_rank(supplier: dict, quantity: int):
+    return (supplier["minimumOrderQuantity"] > quantity, supplier["stock"] < quantity,
+            supplier["price"] is None, supplier["price"] or 0, -supplier["stock"])
+
+
+def matches_mpn(row: dict, mpn: str) -> bool:
+    aliases = row.get("mpn_aliases")
+    part_numbers = [row.get("part_number"), row.get("source_part_number")]
+    if isinstance(aliases, list):
+        part_numbers.extend(aliases)
+    return any(isinstance(value, str) and value.strip().upper() == mpn for value in part_numbers)
+
+
+def upstream_error(provider: str, status_code: int):
+    logger.warning("%s API returned HTTP %s", provider, status_code)
+    if status_code in (401, 403):
+        if provider == "OEMsecrets":
+            return HTTPException(503, "OEMsecrets refused the lookup. Check the server key and account quota.")
+        return HTTPException(503, "Claude refused access. Check the server key and workspace permissions.")
+    if status_code == 402 and provider == "Claude":
+        return HTTPException(503, "Claude billing is unavailable. Check API credits in Claude Console.")
+    if status_code == 404 and provider == "Claude":
+        return HTTPException(503, "The configured Claude model is unavailable.")
+    if status_code == 429:
+        return HTTPException(503, f"{provider} is limiting requests. Try again shortly.")
+    return HTTPException(502, f"{provider} could not complete the request. Try again shortly.")
+
+
+async def suppliers(request: Request, mpn: str, quantity: int = 1) -> list[dict]:
     key = settings(request).oem_key
     if not key:
         raise HTTPException(503, "Supplier lookup is not configured.")
     try:
         async with request.app.state.supplier_slots:
+            request.app.state.supplier_limit.take()
             response = await client(request).get(
                 "https://oemsecretsapi.com/partsearch",
                 params={"apiKey": key, "searchTerm": mpn, "currency": "USD"}, timeout=25,
             )
-        response.raise_for_status()
+        if response.status_code == 404:
+            return []
+        if not response.is_success:
+            raise upstream_error("OEMsecrets", response.status_code)
         payload = response.json()
-        if not isinstance(payload.get("stock", []), list):
+        if not isinstance(payload, dict) or not isinstance(payload.get("stock"), list):
             raise ValueError("Invalid supplier response")
-    except (httpx.HTTPError, ValueError, AttributeError) as exc:
-        raise HTTPException(502, "The supplier lookup failed. Please try again.") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("OEMsecrets lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(502, "The supplier lookup failed. Please try again.") from None
 
     deduplicated = {}
-    for row in payload.get("stock", []):
-        distributor = row.get("distributor") or {}
-        name = (distributor.get("distributor_common_name") or distributor.get("distributor_name") or "").strip()
-        if not name:
+    for row in payload["stock"]:
+        if not isinstance(row, dict) or not matches_mpn(row, mpn):
             continue
-        try:
-            stock = max(0, int(row.get("quantity_in_stock") or 0))
-        except (TypeError, ValueError, OverflowError):
-            stock = 0
+        distributor = row.get("distributor")
+        if not isinstance(distributor, dict):
+            continue
+        name = distributor.get("distributor_common_name") or distributor.get("distributor_name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        stock = nonnegative_int(row.get("quantity_in_stock"))
+        moq = max(1, nonnegative_int(row.get("moq")))
         item = {
-            "supplier": name, "stock": stock, "price": price_usd(row),
+            "supplier": name.strip(), "stock": stock,
+            "price": price_usd(row, quantity) if quantity >= moq else None,
+            "minimumOrderQuantity": moq,
             "leadTime": row.get("lead_time") or ("In stock" if stock else "Contact supplier"),
             "region": distributor.get("distributor_region") or "Global",
         }
-        normalized = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
+        normalized = re.sub(r"[^a-z0-9]+", " ", name.lower()).strip() or name.casefold()
         previous = deduplicated.get(normalized)
-        if previous is None or supplier_rank(item) < supplier_rank(previous):
+        if previous is None or supplier_rank(item, quantity) < supplier_rank(previous, quantity):
             deduplicated[normalized] = item
-    return sorted(deduplicated.values(), key=supplier_rank)
+    return sorted(deduplicated.values(), key=lambda item: supplier_rank(item, quantity))
 
 
 async def claude(request: Request, **body) -> dict:
@@ -148,14 +199,21 @@ async def claude(request: Request, **body) -> dict:
     if not key:
         raise HTTPException(503, "Claude is not configured.")
     try:
-        response = await client(request).post(
-            "https://api.anthropic.com/v1/messages", json=body, timeout=55,
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-        )
-        response.raise_for_status()
-        return response.json()
+        async with request.app.state.claude_slots:
+            request.app.state.claude_limit.take()
+            response = await client(request).post(
+                "https://api.anthropic.com/v1/messages", json=body, timeout=55,
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            )
+        if not response.is_success:
+            raise upstream_error("Claude", response.status_code)
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("content"), list):
+            raise ValueError("Invalid Claude response")
+        return payload
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(502, "Claude could not complete the request. Please try again.") from exc
+        logger.warning("Claude request failed (%s)", type(exc).__name__)
+        raise HTTPException(502, "Claude could not complete the request. Please try again.") from None
 
 
 async def parse_bom(request: Request, raw: str) -> list[PartInput]:
@@ -206,19 +264,26 @@ async def source_part(request: Request, index: int, part: PartInput):
     status = "unfound"
     stock_status = "Not Found"
     try:
-        offers = await suppliers(request, part.mpn)
+        offers = await suppliers(request, part.mpn, part.qty)
     except HTTPException:
         status, stock_status = "failed", "Lookup Failed"
 
     in_stock = [offer for offer in offers if offer["stock"] > 0]
-    priced = [offer for offer in in_stock if offer["price"] is not None]
-    best = priced[0] if priced else None
+    sufficient = [offer for offer in in_stock if offer["stock"] >= part.qty]
+    orderable = [offer for offer in sufficient if offer["minimumOrderQuantity"] <= part.qty]
+    best = next((offer for offer in orderable if offer["price"] is not None), None)
     if best:
-        status = "sourced"
-        stock_status = "In Stock" if best["stock"] >= part.qty else "Low Stock"
+        status, stock_status = "sourced", "In Stock"
     elif offers:
         status = "partial"
-        stock_status = "Price on Request" if in_stock else "Out of Stock"
+        if orderable:
+            stock_status = "Price on Request"
+        elif sufficient:
+            stock_status = "Below Minimum Order"
+        elif in_stock:
+            stock_status = "Low Stock"
+        else:
+            stock_status = "Out of Stock"
 
     return index, {
         "mpn": part.mpn, "part_name": part.description, "qty": part.qty,

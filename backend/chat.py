@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import Literal
@@ -36,7 +37,7 @@ def tool(name, description, properties=None, required=()):
 string = {"type": "string"}
 TOOLS = [
     tool("query_stock", "Look up live distributor offers for one exact part number.",
-         {"mpn": string}, ("mpn",)),
+         {"mpn": string, "quantity": {"type": "integer", "minimum": 1, "maximum": 100_000_000}}, ("mpn",)),
     tool("get_watchlist", "List the user's saved parts."),
     tool("add_to_watchlist", "Save a part to the user's watchlist.",
          {"mpn": string, "label": string}, ("mpn",)),
@@ -54,11 +55,12 @@ async def execute_tool(request: Request, db: Workspace, name: str, args: dict) -
     try:
         match name:
             case "query_stock":
-                mpn = normalize_mpn(args["mpn"])
-                offers = await suppliers(request, mpn)
-                await db.insert("api_call_log", {"mpn": mpn, "source": "chat"})
+                part = PartInput(mpn=args["mpn"], qty=args.get("quantity", 1))
+                offers = await suppliers(request, part.mpn, part.qty)
+                await db.insert("api_call_log", {"mpn": part.mpn, "source": "chat"})
                 return json.dumps({
-                    "mpn": mpn,
+                    "mpn": part.mpn,
+                    "requestedQuantity": part.qty,
                     "supplierCount": sum(offer["stock"] > 0 for offer in offers),
                     "totalStock": sum(offer["stock"] for offer in offers),
                     "offers": offers[:8],
@@ -122,27 +124,32 @@ async def chat(payload: ChatInput, request: Request, db: WorkspaceDB):
     messages = [*reversed(history), {"role": "user", "content": text}]
     reply = "I couldn't complete that request. Try asking for one part or action at a time."
 
-    for _ in range(5):
-        data = await claude(
-            request, model=settings(request).chat_model, max_tokens=2048,
-            system="You are an electronics procurement assistant. Use query_stock for live prices and "
-                   "stock. Use the available tools for the user's saved parts and in-app alerts. "
-                   "When a stock lookup establishes a clear risk, record it with create_alert. "
-                   "Quote prices in USD and distinguish missing data from a verified stockout. "
-                   "Use concise plain text or Markdown with short bullets.",
-            messages=messages, tools=TOOLS,
-        )
-        blocks = data.get("content", [])
-        actions = [block for block in blocks if block["type"] == "tool_use"]
-        if not actions:
-            reply = "\n".join(block["text"] for block in blocks if block["type"] == "text").strip() or reply
-            break
-        results = [
-            {"type": "tool_result", "tool_use_id": block["id"],
-             "content": await execute_tool(request, db, block["name"], block["input"])}
-            for block in actions
-        ]
-        messages.extend([{"role": "assistant", "content": blocks}, {"role": "user", "content": results}])
+    try:
+        async with asyncio.timeout(120):
+            for _ in range(5):
+                data = await claude(
+                    request, model=settings(request).chat_model, max_tokens=2048,
+                    system="You are an electronics procurement assistant. Use query_stock for live prices and "
+                           "stock. Use the available tools for the user's saved parts and in-app alerts. "
+                           "When a stock lookup establishes a clear risk, record it with create_alert. "
+                           "Quote prices in USD for the requested quantity. If a user supplies a quantity, pass it to query_stock. "
+                           "Distinguish missing offers or a lookup error from a verified stockout. "
+                           "Use concise plain text or Markdown with short bullets.",
+                    messages=messages, tools=TOOLS,
+                )
+                blocks = data.get("content", [])
+                actions = [block for block in blocks if block["type"] == "tool_use"]
+                if not actions:
+                    reply = "\n".join(block["text"] for block in blocks if block["type"] == "text").strip() or reply
+                    break
+                results = [
+                    {"type": "tool_result", "tool_use_id": block["id"],
+                     "content": await execute_tool(request, db, block["name"], block["input"])}
+                    for block in actions
+                ]
+                messages.extend([{"role": "assistant", "content": blocks}, {"role": "user", "content": results}])
+    except TimeoutError:
+        raise HTTPException(504, "Chat timed out. Try asking for one part or action at a time.") from None
 
     await db.insert("chat_sessions", [
         {"session_id": sid, "role": "user", "content": text},

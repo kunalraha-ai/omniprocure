@@ -17,7 +17,7 @@ export interface LineItemResult {
   best_supplier: string | null
   price: number | null
   lead_time: string
-  stock_status: 'In Stock' | 'Low Stock' | 'Out of Stock' | 'Price on Request' | 'Lookup Failed' | 'Not Found' | 'Not Checked'
+  stock_status: 'In Stock' | 'Low Stock' | 'Below Minimum Order' | 'Out of Stock' | 'Price on Request' | 'Lookup Failed' | 'Not Found' | 'Not Checked'
   status: 'sourced' | 'partial' | 'unfound' | 'failed' | 'unchecked'
 }
 
