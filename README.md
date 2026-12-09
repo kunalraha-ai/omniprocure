@@ -33,7 +33,7 @@ Claude answers sourcing questions and parses free-form BOM text. OEMsecrets supp
 Install **Node.js 20.9 or newer**, **npm**, and **Python 3.11 or newer**, then clone the repository.
 
 ```bash
-git clone https://github.com/kunalraha-ai/Omniprocure.git
+git clone https://github.com/kunalraha-ai/omniprocure.git
 cd Omniprocure
 ```
 
