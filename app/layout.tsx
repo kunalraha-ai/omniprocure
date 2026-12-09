@@ -1,25 +1,30 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import "./globals.css";
+import type { Metadata, Viewport } from 'next'
+import { DM_Sans, IBM_Plex_Mono, Syne } from 'next/font/google'
+import './globals.css'
 
-const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
-const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
+const syne = Syne({ subsets: ['latin'], variable: '--font-syne', display: 'swap' })
+const dmSans = DM_Sans({ subsets: ['latin'], variable: '--font-dm-sans', display: 'swap' })
+const ibmPlexMono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500', '600'], variable: '--font-ibm-plex-mono', display: 'swap' })
 
 export const metadata: Metadata = {
-  title: "OmniProcure — AI-Native Procurement",
-  description: "Automate supply chain intelligence. Parse BOMs, compare suppliers, and monitor stock risks with AI.",
-};
+  title: { default: 'OmniProcure — Component sourcing, made clear', template: '%s · OmniProcure' },
+  description: 'Import a bill of materials, compare component sourcing options, and save parts in one electronics procurement workspace.',
+  applicationName: 'OmniProcure',
+}
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export const viewport: Viewport = {
+  colorScheme: 'light',
+  themeColor: '#f5f8fb',
+  width: 'device-width',
+  initialScale: 1,
+}
+
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <head>
-        <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet" />
-        <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;700;800&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet" />
-      </head>
-      <body className={`${geist.variable} ${geistMono.variable} antialiased`} style={{ background: "#0a0e1a", color: "#e0e8f0" }}>
+      <body className={`${syne.variable} ${dmSans.variable} ${ibmPlexMono.variable}`}>
         {children}
       </body>
     </html>
-  );
+  )
 }
