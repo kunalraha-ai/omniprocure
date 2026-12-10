@@ -6,7 +6,7 @@ import { Dialog } from 'radix-ui'
 import { ArrowRight, ArrowUp, FileText, History, MessageSquareText, Paperclip, Plus, RotateCcw, X } from 'lucide-react'
 import { api, jsonRequest } from '@/lib/api'
 import { BOM_DRAFT_KEY, readBom, sourceBom, type BomDraft } from '@/lib/bom'
-import { PageHeading, StatusPill } from './ui-shared'
+import { BrandGlyph, PageHeading, Skeleton, StatusPill } from './ui-shared'
 import { useWorkspace } from './workspace-data'
 
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -29,9 +29,15 @@ function MessageText({ value }: { value: string }) {
 }
 
 function ConversationList({ sessions, selected, onSelect, error, retry }: {
-  sessions: Session[]; selected: string | null; onSelect: (id: string) => void; error: string; retry: () => void
+  sessions: Session[] | null; selected: string | null; onSelect: (id: string) => void; error: string; retry: () => void
 }) {
   if (error) return <div className="history-empty" role="alert">{error} <button type="button" className="text-button" onClick={retry}>Try again</button></div>
+  if (!sessions) return (
+    <div className="history-skeleton">
+      <span className="sr-only" role="status">Loading conversations…</span>
+      <Skeleton /><Skeleton /><Skeleton />
+    </div>
+  )
   return sessions.length ? (
     <ul className="history-list">{sessions.map((session) => (
       <li key={session.session_id}>
@@ -44,10 +50,26 @@ function ConversationList({ sessions, selected, onSelect, error, retry }: {
   ) : <p className="history-empty">Your conversations will appear here.</p>
 }
 
+function AssistantAvatar({ large = false }: { large?: boolean }) {
+  return <span className={large ? 'assistant-mark' : 'message-avatar'}><BrandGlyph size={large ? 26 : 18} /></span>
+}
+
+function PendingReply() {
+  return (
+    <div className="chat-message message-assistant pending-reply" aria-hidden="true">
+      <AssistantAvatar />
+      <div className="message-content">
+        <Skeleton />
+        <Skeleton className="skeleton-label" />
+      </div>
+    </div>
+  )
+}
+
 export function ChatPage() {
   const { refresh } = useWorkspace()
   const [messages, setMessages] = useState<Message[]>([])
-  const [sessions, setSessions] = useState<Session[]>([])
+  const [sessions, setSessions] = useState<Session[] | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -216,7 +238,7 @@ export function ChatPage() {
 
   const history = {
     sessions, selected: sessionId, onSelect: (id: string) => void select(id),
-    error: historyError, retry: () => void loadHistory(),
+    error: historyError, retry: () => { setHistoryError(''); void loadHistory() },
   }
 
   return (
@@ -236,6 +258,7 @@ export function ChatPage() {
             if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false)
           }}
           onDrop={drop}>
+          <BrandGlyph size={360} className="chat-watermark" />
           <div className="chat-toolbar">
             <Dialog.Root open={historyOpen} onOpenChange={setHistoryOpen}>
               <Dialog.Trigger asChild>
@@ -255,9 +278,14 @@ export function ChatPage() {
             </Dialog.Root>
             <span>Sourcing assistant</span>
           </div>
-          {messages.length === 0 && phase !== 'loading' ? (
+          {phase === 'loading' ? (
+            <div className="message-list" aria-hidden="true">
+              <Skeleton className="skeleton-bubble skeleton-bubble-user" />
+              <PendingReply />
+            </div>
+          ) : messages.length === 0 ? (
             <div className="chat-empty">
-              <div className="assistant-mark" aria-hidden="true"><MessageSquareText size={24} /></div>
+              <AssistantAvatar large />
               <h2>What are you sourcing?</h2>
               <p className="chat-empty-copy">Check a specific part, review alerts, or attach a BOM to start a list.</p>
               <div className="starter-prompts">
@@ -268,7 +296,7 @@ export function ChatPage() {
             <div className="message-list" role="log" aria-label="Conversation">
               {messages.map((message, index) => (
                 <article className={`chat-message message-${message.role}`} key={index}>
-                  {message.role === 'assistant' && <span className="message-avatar" aria-hidden="true"><MessageSquareText size={16} /></span>}
+                  {message.role === 'assistant' && <AssistantAvatar />}
                   <div className="message-content">
                     <span className="sr-only">{message.role === 'assistant' ? 'Assistant' : 'You'}</span>
                     <p><MessageText value={message.content} /></p>
@@ -280,6 +308,7 @@ export function ChatPage() {
                   </div>
                 </article>
               ))}
+              {(phase === 'sending' || phase === 'uploading') && <PendingReply />}
               <div ref={end} />
             </div>
           )}

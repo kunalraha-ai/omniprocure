@@ -4,18 +4,26 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Search, Trash2 } from 'lucide-react'
 
+export function BrandGlyph({ size = 16, className }: { size?: number; className?: string }) {
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" color="#5ebcf8" aria-hidden="true" focusable="false">
+      <path d="M12 2L4 7v10l8 5 8-5V7z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" fill="currentColor" fillOpacity=".15" />
+      <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+    </svg>
+  )
+}
+
 export function BrandMark({ compact = false }: { compact?: boolean }) {
   return (
     <Link href="/" className="brand-mark" aria-label="OmniProcure home">
-      <span className="brand-symbol" aria-hidden="true">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-          <path d="M12 2L4 7v10l8 5 8-5V7z" stroke="#5ebcf8" strokeWidth="1.8" strokeLinejoin="round" fill="rgba(94, 188, 248, 0.15)" />
-          <circle cx="12" cy="12" r="2.5" fill="#5ebcf8" />
-        </svg>
-      </span>
+      <span className="brand-symbol"><BrandGlyph /></span>
       {!compact && <span>OmniProcure</span>}
     </Link>
   )
+}
+
+export function Skeleton({ className = '' }: { className?: string }) {
+  return <span className={`skeleton ${className}`} aria-hidden="true" />
 }
 
 export function PageHeading({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {

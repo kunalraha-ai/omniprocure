@@ -7,6 +7,7 @@ import { Dialog } from 'radix-ui'
 import { Bell, Boxes, LayoutDashboard, Menu, MessageSquareText, Settings, X } from 'lucide-react'
 import { BrandMark } from './ui-shared'
 import { useWorkspace } from './workspace-data'
+import { WorkspaceSkeleton } from './workspace-skeleton'
 
 const destinations = [
   { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
@@ -85,7 +86,7 @@ export function WorkspaceShell({ children }: { children: React.ReactNode }) {
         </header>
         <main className="workspace-content" id="workspace-content">
           {loading ? (
-            <div className="page-stack"><p className="workspace-status" role="status">Opening your workspace…</p></div>
+            <WorkspaceSkeleton pathname={pathname} title={active.label} />
           ) : (
             <>
               {error && (

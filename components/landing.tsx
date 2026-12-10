@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowDown, ArrowRight, Boxes, FileSpreadsheet, ListChecks, LoaderCircle, Search, Upload } from 'lucide-react'
 import { BOM_DRAFT_KEY, readBom, sourceBom, type BomDraft, type BomSummary, type LineItemResult } from '@/lib/bom'
-import { BrandMark, StatusPill } from './ui-shared'
+import { BrandMark, Skeleton, StatusPill } from './ui-shared'
 
 const samples = [
   {
@@ -77,10 +77,12 @@ export function LandingPage() {
   const [summary, setSummary] = useState<BomSummary | null>(null)
   const [completed, setCompleted] = useState<BomDraft | null>(null)
   const [progress, setProgress] = useState('')
+  const [expectedRows, setExpectedRows] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const activeRequest = useRef<AbortController | null>(null)
+  const pendingRows = progress ? Math.max(0, Math.min(3, (expectedRows ?? 3) - rows.length)) : 0
 
   useEffect(() => () => activeRequest.current?.abort(), [])
 
@@ -111,6 +113,7 @@ export function LandingPage() {
     setSummary(null)
     setCompleted(null)
     setError('')
+    setExpectedRows(null)
     setProgress('Reading BOM…')
     try {
       const draft = { raw, filename, uploadId: crypto.randomUUID() }
@@ -118,6 +121,7 @@ export function LandingPage() {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === 'started' || event.type === 'searching') setProgress(event.message)
+          if (event.type === 'parsed') setExpectedRows(event.count)
           if (event.type === 'line_item_result') setRows((current) => [...current, event.item])
         },
       })
@@ -216,22 +220,29 @@ export function LandingPage() {
             </button>
             {progress && <p className="panel-message" role="status">{progress}</p>}
           </div>
-          {rows.length > 0 && (
+          {(rows.length > 0 || !!progress) && (
             <section className="bom-results" aria-labelledby="results-title">
               <div className="results-heading">
-                <div><h3 id="results-title">BOM results</h3><p className="lookup-note">{rows.length} {rows.length === 1 ? 'part' : 'parts'}</p></div>
+                <div><h3 id="results-title">BOM results</h3>{rows.length > 0 && <p className="lookup-note">{rows.length} {rows.length === 1 ? 'part' : 'parts'}</p>}</div>
                 {!!summary?.unchecked && <StatusPill>Supplier lookup skipped</StatusPill>}
               </div>
               <div className="table-scroll" tabIndex={0} role="region" aria-label="BOM results table">
                 <table className="data-table bom-table">
                   <thead><tr><th scope="col">MPN</th><th scope="col">Description</th><th scope="col" className="align-right">Qty</th><th scope="col">Best supplier</th><th scope="col" className="align-right">Unit price</th><th scope="col">Lead time</th><th scope="col">Stock</th></tr></thead>
-                  <tbody>{rows.map((row) => (
-                    <tr key={row.mpn}>
-                      <th scope="row" className="mono part-number">{row.mpn}</th><td>{row.part_name || '—'}</td><td className="mono align-right">{row.qty}</td>
-                      <td>{row.best_supplier || '—'}</td><td className="mono align-right">{row.price === null ? '—' : unitPrice.format(row.price)}</td>
-                      <td>{row.lead_time}</td><td><StatusPill tone={tones[row.stock_status]}>{row.stock_status}</StatusPill></td>
-                    </tr>
-                  ))}</tbody>
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr key={row.mpn}>
+                        <th scope="row" className="mono part-number">{row.mpn}</th><td>{row.part_name || '—'}</td><td className="mono align-right">{row.qty}</td>
+                        <td>{row.best_supplier || '—'}</td><td className="mono align-right">{row.price === null ? '—' : unitPrice.format(row.price)}</td>
+                        <td>{row.lead_time}</td><td><StatusPill tone={tones[row.stock_status]}>{row.stock_status}</StatusPill></td>
+                      </tr>
+                    ))}
+                    {Array.from({ length: pendingRows }, (_, index) => (
+                      <tr className="bom-skeleton-row" key={index} aria-hidden="true">
+                        {Array.from({ length: 7 }, (_, column) => <td key={column}><Skeleton /></td>)}
+                      </tr>
+                    ))}
+                  </tbody>
                 </table>
               </div>
               {summary && (
