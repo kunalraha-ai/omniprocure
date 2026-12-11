@@ -8,7 +8,10 @@ const nextConfig: NextConfig = {
   },
   async rewrites() {
     return [
-      { source: "/api/:path*", destination: backend + "/api/:path*" },
+      {
+        source: "/api/:path*",
+        destination: process.env.VERCEL === "1" ? "/api/" : backend + "/api/:path*",
+      },
     ];
   },
 };

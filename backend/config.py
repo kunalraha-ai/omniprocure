@@ -38,16 +38,27 @@ class Settings:
                 raise ValueError(f"{name} must be a positive integer.")
             return number
 
+        on_vercel = os.getenv("VERCEL") == "1"
+        vercel_env = os.getenv("VERCEL_ENV")
+        vercel_host = os.getenv("VERCEL_URL")
+        if vercel_env == "production":
+            vercel_host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or vercel_host
+        default_origin = f"https://{vercel_host}" if on_vercel and vercel_host else "http://localhost:3000"
+        default_path = "/tmp/omniprocure/workspaces.sqlite3" if on_vercel else ".omniprocure/workspaces.sqlite3"
+        database_url = api_key("SUPABASE_DATABASE_URL")
+        if on_vercel and vercel_env == "production" and not database_url:
+            raise RuntimeError("SUPABASE_DATABASE_URL is required for persistent Vercel production storage.")
+
         return cls(
-            origin=value("APP_ORIGIN", "http://localhost:3000").rstrip("/"),
-            database_path=Path(value("OMNIPROCURE_DB_PATH", ".omniprocure/workspaces.sqlite3")).expanduser(),
+            origin=value("APP_ORIGIN", default_origin).rstrip("/"),
+            database_path=Path(value("OMNIPROCURE_DB_PATH", default_path)).expanduser(),
             oem_key=api_key("OEM_SECRETS_API_KEY"),
             anthropic_key=api_key("ANTHROPIC_API_KEY"),
             chat_model=value("ANTHROPIC_CHAT_MODEL", "claude-sonnet-5-5"),
             bom_model=value("ANTHROPIC_BOM_MODEL", "claude-haiku-4-5-20251001"),
             oem_requests_per_minute=positive_int("OEM_SECRETS_REQUESTS_PER_MINUTE", 240),
             anthropic_requests_per_minute=positive_int("ANTHROPIC_REQUESTS_PER_MINUTE", 40),
-            supabase_database_url=api_key("SUPABASE_DATABASE_URL"),
+            supabase_database_url=database_url,
         )
 
 

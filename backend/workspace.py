@@ -38,6 +38,17 @@ def configure_postgres(connection):
 def initialize_postgres(pool: ConnectionPool):
     pool.wait(timeout=10)
     with pool.connection() as connection:
+        privileges = connection.execute(
+            "select has_database_privilege(current_user, current_database(), 'CREATE') as can_create"
+        ).fetchone()
+        if not privileges["can_create"]:
+            required = {"tracked_parts", "alerts", "chat_sessions", "bom_uploads", "api_call_log", "audit_trail"}
+            visible = {row["table_name"] for row in connection.execute(
+                "select table_name from information_schema.tables where table_schema = 'omniprocure_workspace'"
+            )}
+            if not required <= visible:
+                raise RuntimeError("The Postgres workspace schema must be initialized by an administrator.")
+            return
         connection.execute("select pg_advisory_xact_lock(hashtext('omniprocure_workspace'))")
         connection.execute(Path(__file__).with_name("workspace_postgres.sql").read_text())
 
